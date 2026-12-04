@@ -1,0 +1,260 @@
+# TEMPORARY. This file exists only on a test branch of a fork. It is not part of the
+# proposed change and must be removed before a pull request is opened.
+#
+# It checks the fsevents 1.1.1 -> 1.2.13 refresh in ui/yarn.lock on macOS, the only
+# platform where yarn installs fsevents. Only the changed lockfile is ever installed:
+# the job stops before any install if ui/yarn.lock is not exactly the file under test,
+# so fsevents 1.1.1 (MAL-2023-462) is never fetched here.
+#
+# Stage 1 keeps lifecycle scripts disabled. Stage 2 enables them, because whether
+# fsevents 1.2.13 compiles is the question, and only after confirming that the two
+# packages with install-time scripts are the two that were read beforehand.
+name: macOS fsevents check (temporary)
+
+on:
+  push:
+    branches:
+      - claude/fervent-babbage-bmi6ip
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-fsevents-check
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS, Node 20, yarn 1
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ui
+    env:
+      EXPECTED_LOCK_SHA256: b5654427129bc45139a8691d4f2d30e0459b4c3e6335788f9d756a83535338be
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          echo "arch: $(uname -m)"
+          echo "node: $(node -v)  npm: $(npm -v)"
+          command -v yarn >/dev/null || npm install -g --ignore-scripts yarn@1.22.22
+          echo "yarn: $(yarn -v)"
+          echo "xcode: $(xcode-select -p)"
+          clang --version | head -1
+          python3 --version
+          echo "::notice title=toolchain::macOS $(sw_vers -productVersion) $(uname -m), Node $(node -v), yarn $(yarn -v), $(clang --version | head -1)"
+
+      - name: "Guard: ui/yarn.lock is the lockfile under test (fsevents 1.2.13, never 1.1.1)"
+        run: |
+          actual=$(shasum -a 256 yarn.lock | cut -d' ' -f1)
+          echo "yarn.lock sha256: $actual"
+          [ "$actual" = "$EXPECTED_LOCK_SHA256" ] || { echo "::error::yarn.lock is not the lockfile under test; nothing was installed"; exit 1; }
+          grep -A2 '^fsevents@' yarn.lock
+          [ "$(grep -c '/fsevents/-/fsevents-' yarn.lock)" = 1 ]
+          grep -q '/fsevents/-/fsevents-1\.2\.13\.tgz#' yarn.lock
+
+      - name: Write helper scripts
+        run: |
+          cat > "$RUNNER_TEMP/expected.sha256" <<'EOF'
+          64ac201ff41d619b747c53f539721cef34d1581863893dcac1027a3bd812c54c  0.bundle.js
+          a4c100dc5396c3d0609e74b19c47704d2cc1fbb02141e3cc5e02cb88dbec2308  0.bundle.js.map
+          48a9e3f518e055678b31fbdf781889dfde6644e752d560e00dc1619794b516c9  19a6f82563d7f2275fc41312b0f61c4f.png
+          7ade8f79012af2c19795727083d09b1bea03028a6e4b1032e947a3b076297409  2eb6dad1942b14d7ea92eb7f6928b76d.png
+          7bfcab6db99d5cfbf1705ca0536ddc78585432cc5fa41bbd7ad0f009033b2979  674f50d287a8c48dc19ba404d20fe713.eot
+          d45136091e1dbb0a1f26599aec29d151be76f87ab357d6e92b57dba80a369db4  7252c1ed0c44e9ea051a940a63a68248.png
+          984a0f81f4b34352fdf463d201091f9be8e5f6be66277779ddec6d3644d77ecf  72871854aabdd7a79c4fc5038cb4faaf.ttf
+          42f60659d265c1a3c30f9fa42abcbb56bd4a53af4d83d316d6dd7a36903c43e5  89889688147bd7575d6327160d64e760.svg
+          ad6157926c1622ba4e1d03d478f1541368524bfc46f51e42fe0d945f7ef323e4  912ec66d7572ff821749319396470bde.svg
+          b7f4a3ab562048f28dd1fa691601bc43363a61d0f876d16d8316c52e4f32d696  a37b0c01c0baf1888ca812cc0508f6e2.ttf
+          9851ae8aeb77a4a2c06ba71b8722014551982486b49e980b768a33f3c5d248ec  ae66ce87df6f67b93dc6845284a2d747.png
+          aa58f33f239a0fb02f5c7a6c45c043d7a9ac9a093335806694ecd6d4edc0d6a8  b06871f281fee6b241d60582ae9369b9.ttf
+          98edddf6d24d2c7caf73b4ba54b35396ecb322d01b48a588e8571b5e87be98a8  b8bb6136e8bbbcec48554ff72034bf6b.png
+          97f52fea75c8a9b5fcd5feae4115760ec5777ce052a837742f955d1b94d99d53  bundle.js
+          8d67e8106039ba48c906d7378830b91da95b0c441bfa63c7049edd2608b9a57f  bundle.js.map
+          8c998b4a9c0acbb9fe5dd572c206a5a33fdd5ca2b58db87fc3b893beac85068d  e79bfd88537def476913f3ed52f4f4b3.eot
+          13890f7559c2caa5a99662ade652f0030a2801ecc4462f1cf60d3c07654b67ed  language.js
+          0b5a25ac3a7d5701704d6acece3a825dffb497e423dc15808a3cf1c7e360bd4b  layers.js
+          EOF
+
+          # Lists every installed package that would run something at install time under yarn 1:
+          # a preinstall/install/postinstall script, or a binding.gyp with no install script.
+          cat > "$RUNNER_TEMP/scan-scripts.js" <<'EOF'
+          const fs = require('fs'), path = require('path');
+          const found = [];
+          function pkg(dir) {
+            let p;
+            try { p = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch (e) { return; }
+            const s = p.scripts || {}, hooks = ['preinstall', 'install', 'postinstall'].filter(k => s[k]);
+            const implicit = !s.install && fs.existsSync(path.join(dir, 'binding.gyp'));
+            if (hooks.length || implicit) found.push(p.name + '@' + p.version + ' ' + (hooks.map(k => k + ': ' + s[k]).join('; ') || 'binding.gyp'));
+            scan(path.join(dir, 'node_modules'));
+          }
+          function scan(nm) {
+            let names;
+            try { names = fs.readdirSync(nm); } catch (e) { return; }
+            for (const n of names) {
+              if (n.startsWith('.')) continue;
+              if (n.startsWith('@')) { for (const m of fs.readdirSync(path.join(nm, n))) pkg(path.join(nm, n, m)); }
+              else pkg(path.join(nm, n));
+            }
+          }
+          scan(path.resolve('node_modules'));
+          console.log(found.sort().join('\n'));
+          EOF
+
+          # Reports whether fsevents loads from where chokidar would require it, and which
+          # watching mode chokidar (webpack 3's watcher) picks as a result.
+          cat > "$RUNNER_TEMP/watcher.js" <<'EOF'
+          const path = require('path');
+          const chokidarPath = require.resolve('chokidar', { paths: [process.cwd()] });
+          let state;
+          try { require(require.resolve('fsevents', { paths: [path.dirname(chokidarPath)] })); state = 'loads'; }
+          catch (e) { state = 'does not load (' + String(e.message).split('\n')[0] + ')'; }
+          const w = require(chokidarPath).watch('app', { ignoreInitial: true });
+          const msg = 'fsevents ' + state + '; chokidar useFsEvents=' + w.options.useFsEvents + ', usePolling=' + w.options.usePolling;
+          console.log(msg);
+          console.log('::notice title=file watcher (' + process.argv[2] + ')::' + msg);
+          w.close();
+          setTimeout(() => process.exit(0), 200);
+          EOF
+
+          # Starts `yarn start`, waits for the first compile, fetches the bundle, edits a source
+          # file and checks that the dev server rebuilds and serves the edit.
+          cat > "$RUNNER_TEMP/devsmoke.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -u
+          label=$1; log="$RUNNER_TEMP/devserver-$label.log"; : > "$log"; ok=1
+          yarn start > "$log" 2>&1 &
+          count() { tr '\r' '\n' < "$log" | grep -c -E 'webpack: (Compiled|Failed)' || true; }
+          for i in $(seq 1 240); do [ "$(count)" -ge 1 ] && break; sleep 1; done
+          first=$(tr '\r' '\n' < "$log" | grep -E 'webpack: (Compiled|Failed)' | head -1)
+          echo "$label first compile: ${first:-none within 240s} (after ${SECONDS}s)"
+          case "$first" in *Compiled*) ;; *) ok=0 ;; esac
+          code=$(curl -s -o "$RUNNER_TEMP/bundle-$label.js" -w '%{http_code}' http://localhost:8080/static/ui/js/bundle.js || true)
+          echo "$label GET bundle: $code, $(wc -c < "$RUNNER_TEMP/bundle-$label.js" | tr -d ' ') bytes"
+          [ "$code" = 200 ] || ok=0
+          marker="devsmoke-touch-$label-$RANDOM"; t=$SECONDS
+          echo "// $marker" >> app/index.js
+          for i in $(seq 1 90); do [ "$(count)" -ge 2 ] && break; sleep 1; done
+          found=$(curl -s http://localhost:8080/static/ui/js/bundle.js | grep -c "$marker" || true)
+          echo "$label rebuild after edit: compiles seen=$(count), marker in served bundle=$found ($((SECONDS - t))s after the edit)"
+          { [ "$(count)" -ge 2 ] && [ "$found" -ge 1 ]; } || ok=0
+          git checkout -- app/index.js
+          pkill -f webpack-dev-server || true
+          sleep 2
+          echo "--- notable dev server log lines ---"
+          tr '\r' '\n' < "$log" | grep -i -E '^ERROR|Error:|Module not found|EADDRINUSE|fsevents' | sort | uniq -c | head -20 || true
+          if [ "$ok" = 1 ]; then echo "::notice title=dev server ($label)::compiled, served the bundle and rebuilt after an edit"
+          else echo "::error title=dev server ($label)::check failed"; tail -30 "$log"; exit 1; fi
+          EOF
+
+          # Runs the production build and compares every output file with the Linux build of
+          # the same lockfile (which was byte-identical to the Linux build of main).
+          cat > "$RUNNER_TEMP/buildcheck.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          label=$1; log="$RUNNER_TEMP/build-$label.log"
+          if ! yarn run dist > "$log" 2>&1; then tail -40 "$log"; echo "::error title=build ($label)::yarn run dist failed"; exit 1; fi
+          tr '\r' '\n' < "$log" | grep -E 'Version: webpack|^Time:|bundle\.js ' | head -6
+          (cd static/ui/js && find . -type f ! -name .gitignore | LC_ALL=C sort | xargs shasum -a 256 | sed 's#  \./#  #') > "$RUNNER_TEMP/manifest-$label.sha256"
+          if diff "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/manifest-$label.sha256"; then
+            echo "::notice title=build ($label)::yarn run dist passed; all $(wc -l < "$RUNNER_TEMP/expected.sha256" | tr -d ' ') output files are byte-identical to the Linux build"
+          else
+            echo "::error title=build ($label)::yarn run dist passed but its output differs from the Linux build (diff above)"; exit 1
+          fi
+          EOF
+          chmod +x "$RUNNER_TEMP/devsmoke.sh" "$RUNNER_TEMP/buildcheck.sh"
+
+      # ---- Stage 1: lifecycle scripts disabled -------------------------------------------
+      - name: "Stage 1: yarn install --frozen-lockfile --ignore-scripts"
+        id: install1
+        run: |
+          yarn install --frozen-lockfile --ignore-scripts --non-interactive
+          git status --short -- yarn.lock package.json
+          [ -z "$(git status --short -- yarn.lock package.json)" ]
+
+      - name: "Stage 1: fsevents on disk is 1.2.13, unbuilt, and 1.1.1 was never fetched"
+        if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+        run: |
+          v=$(node -p "require('./node_modules/fsevents/package.json').version")
+          echo "node_modules/fsevents: $v"
+          find node_modules -type d -name fsevents -prune
+          echo "yarn cache entries for fsevents:"; ls "$(yarn cache dir)" | grep -i fsevents || true
+          [ "$v" = "1.2.13" ]
+          if ls "$(yarn cache dir)" | grep -i 'fsevents' | grep -v -- '-fsevents-1\.2\.13-'; then echo "::error::unexpected fsevents version in the yarn cache"; exit 1; fi
+          [ ! -e node_modules/fsevents/build ]
+          echo "::notice title=stage 1 install::frozen install with scripts disabled passed; fsevents $v linked, not built; 1.1.1 not in the yarn cache"
+
+      - name: "Stage 1: file watcher mode (informational)"
+        if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/watcher.js" "scripts disabled"
+
+      - name: "Stage 1: production build matches the Linux build"
+        if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/buildcheck.sh" scripts-disabled
+
+      - name: "Stage 1: dev server compiles and rebuilds on edit"
+        if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/devsmoke.sh" scripts-disabled
+
+      # ---- Stage 2: lifecycle scripts enabled, as a contributor's plain `yarn install` ----
+      - name: "Stage 2 guard: the only install-time scripts are the two reviewed ones"
+        id: guard2
+        if: ${{ !cancelled() && steps.install1.outcome == 'success' }}
+        run: |
+          node "$RUNNER_TEMP/scan-scripts.js" | tee "$RUNNER_TEMP/install-scripts.txt"
+          printf '%s\n' 'fsevents@1.2.13 install: node install.js' 'uglifyjs-webpack-plugin@0.4.6 postinstall: node lib/post_install.js' > "$RUNNER_TEMP/install-scripts.expected"
+          diff "$RUNNER_TEMP/install-scripts.expected" "$RUNNER_TEMP/install-scripts.txt"
+          # uglifyjs-webpack-plugin's postinstall only acts when its dist folder is missing.
+          [ -d node_modules/uglifyjs-webpack-plugin/dist ]
+          # fsevents 1.2.13 ships sources only; its install script runs `node-gyp rebuild`.
+          [ -z "$(find node_modules/fsevents -name '*.node')" ]
+          shasum -a 256 node_modules/fsevents/install.js node_modules/fsevents/binding.gyp
+
+      - name: "Stage 2: yarn install --frozen-lockfile (scripts enabled)"
+        id: install2
+        if: ${{ !cancelled() && steps.guard2.outcome == 'success' }}
+        run: |
+          rm -rf node_modules
+          yarn install --frozen-lockfile --non-interactive 2>&1 | tee "$RUNNER_TEMP/install-scripts-on.log"
+          [ -z "$(git status --short -- yarn.lock package.json)" ]
+
+      - name: "Stage 2: fsevents 1.2.13 compiled and loads"
+        if: ${{ !cancelled() && steps.install2.outcome == 'success' }}
+        run: |
+          ls -la node_modules/fsevents 2>/dev/null | head -20 || echo "node_modules/fsevents is absent (yarn removes an optional dependency whose build failed)"
+          if [ -f node_modules/fsevents/build/Release/fse.node ] && node -e "require('fsevents')"; then
+            file node_modules/fsevents/build/Release/fse.node
+            echo "::notice title=fsevents build::fsevents 1.2.13 compiled from source and loads ($(file -b node_modules/fsevents/build/Release/fse.node | cut -c1-60))"
+          else
+            echo "--- install log lines about the build ---"
+            grep -n -i -E 'fsevents|gyp|error|warning' "$RUNNER_TEMP/install-scripts-on.log" | tail -60 || true
+            echo "::error title=fsevents build::fsevents 1.2.13 did not compile or does not load; see the watcher step for what yarn start falls back to"
+            exit 1
+          fi
+
+      - name: "Stage 2: file watcher mode (informational)"
+        if: ${{ !cancelled() && steps.install2.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/watcher.js" "scripts enabled"
+
+      - name: "Stage 2: dev server compiles and rebuilds on edit"
+        if: ${{ !cancelled() && steps.install2.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/devsmoke.sh" scripts-enabled
+
+      - name: "Stage 2: production build matches the Linux build"
+        if: ${{ !cancelled() && steps.install2.outcome == 'success' }}
+        run: |
+          "$RUNNER_TEMP/buildcheck.sh" scripts-enabled
