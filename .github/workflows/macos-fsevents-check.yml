@@ -166,7 +166,11 @@ jobs:
           label=$1; log="$RUNNER_TEMP/build-$label.log"
           if ! yarn run dist > "$log" 2>&1; then tail -40 "$log"; echo "::error title=build ($label)::yarn run dist failed"; exit 1; fi
           tr '\r' '\n' < "$log" | grep -E 'Version: webpack|^Time:|bundle\.js ' | head -6
-          (cd static/ui/js && find . -type f ! -name .gitignore | LC_ALL=C sort | xargs shasum -a 256 | sed 's#  \./#  #') > "$RUNNER_TEMP/manifest-$label.sha256"
+          # webpack-dev-server leaves *.hot-update.* files here after an edit. They are git-ignored
+          # and are not output of `yarn run dist`, so they are listed but kept out of the comparison.
+          leftovers=$(cd static/ui/js && find . -type f -name '*.hot-update.*' | wc -l | tr -d ' ')
+          echo "dev-server hot-update files present (ignored): $leftovers"
+          (cd static/ui/js && find . -type f ! -name .gitignore ! -name '*.hot-update.*' | LC_ALL=C sort | xargs shasum -a 256 | sed 's#  \./#  #') > "$RUNNER_TEMP/manifest-$label.sha256"
           if diff "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/manifest-$label.sha256"; then
             echo "::notice title=build ($label)::yarn run dist passed; all $(wc -l < "$RUNNER_TEMP/expected.sha256" | tr -d ' ') output files are byte-identical to the Linux build"
           else
